@@ -513,3 +513,81 @@ selectivity in the survey.
 
 Also available: the `interchain_interactions` metric gives protein-DNA H-bond
 and interaction counts with no AF3 container required.
+
+---
+
+## 14. Interview outcome — decisions for the first batch
+
+Settled 23 November 2026. These were the material ambiguities §11 deliberately
+left open; the skill's own workflow says to resolve them before authoring.
+
+| decision | choice | consequence |
+|---|---|---|
+| switch objective | **steer with the apo/holo reward** | the switch shapes generation instead of filtering it; needs the AF3/OpenFold3 container at search time |
+| hinge length | **resample 12-24 per design** | length is an explored variable, bracketing Rap1's native ~20-residue hinge |
+| insertion site | **fix one site** | chosen by structural alignment to NCaMP7's 145/146; not sampled |
+| loop variant | **de novo loop only** | the RHAU DSM variant is not in the first batch |
+
+Only two things vary across the batch: hinge length and the designed loop
+itself. That is a controlled first experiment rather than a scan, which makes
+a null result interpretable.
+
+**One risk to carry forward, stated once.** Fixing the insertion site bets the
+batch on a single position being transmissive in *our* barrel. NCaMP7's 145/146
+was found by screening, not chosen, and round 1 already showed this campaign has
+a diversity ceiling that neither compute nor scoring fixes. If the batch yields
+no transmission, the insertion site is the first variable to open up, not the
+loop chemistry.
+
+### The search block
+
+From `skills/rfd4-proteina-search/references/rewards.md`. Reward is
+`sum(weight * clipped_value / normalize_by)`; negative weights minimize.
+
+```yaml
+search:
+  beam_width: 3
+  checkpoints:
+    <step>:                       # one checkpoint per refinement step
+      metrics: [oracle_ppi, oracle_apo, refolded_apo_holo_rmsd]
+      rewards:
+        # holo: reward a real interface with the G4 present
+        oracle_ppi.ipae_coi:
+          weight: -1              # minimize interface PAE
+          clip: {max: 20}
+          normalize_by: 20
+        oracle_ppi.iptm_coi:
+          weight: 1
+        # apo: PENALIZE a good interface with no G4 -- this is Delta-iPAE,
+        # applied during generation instead of after it
+        oracle_apo.ipae_coi:
+          weight: 1               # reward HIGH apo interface PAE
+          clip: {max: 20}
+          normalize_by: 20
+        # require the two states actually differ
+        # refolded_apo_holo_rmsd.<output>: {weight: 1}
+```
+
+**Three things to verify against the installed config before the first run, not
+guess at:**
+
+1. **The exact output key for `refolded_apo_holo_rmsd`.** The reference names
+   the metric but I have not seen its output names. A weighted output that is
+   missing or NaN scores that candidate `-inf`, and if every candidate at a
+   checkpoint scores `-inf` the search raises.
+2. **What `oracle_apo` treats as the interface in a three-chain construct.**
+   Their apo case is a binder refolded without its target. Ours has barrel +
+   Rap1 + G4, so "apo" means dropping chain C, and the remaining interface is
+   module-to-barrel — which is exactly our existing Delta-iPAE definition, but
+   that correspondence needs checking rather than assuming.
+3. **Which chain is the chain of interest.** Every `_coi` key depends on it.
+
+`interchain_interactions` stays available as the no-oracle fallback if the
+container is not up.
+
+### Still blocked
+
+`atomworks`, `rfd4` and `rfproteina` are **not installed** on this host, and
+there is no GPU (`/dev/nvidia*` absent) and no `/mnt/alphafold3`. So the
+interview can produce resolved intent and a condition-spec YAML, but **not** a
+validated annotated CIF, and nothing can be generated or scored here yet.
