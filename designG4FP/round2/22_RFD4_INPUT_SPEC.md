@@ -420,3 +420,96 @@ the open decisions are marked rather than guessed.
 
 Site and documentation read 23 Nov 2026. No RFD4-Proteina, AlphaFold3,
 LigandMPNN or wet-lab step was run to produce this document.
+
+---
+
+## 12. CORRECTION to §10 — there *is* a state-selectivity mechanism
+
+§10 concluded that state selectivity is emergent and filtered, because the
+project site names no mechanism. **That was wrong, and the evidence is in the
+skill suite rather than the site.** From
+`skills/rfd4-proteina-search/references/rewards.md`:
+
+> | `[oracle_ppi, oracle_apo, refolded_apo_holo_rmsd]` | Holo and apo refolds
+> plus their comparison |
+
+So the search machinery ships with:
+
+- **`oracle_apo`** — a refolding oracle run on the **apo** state;
+- **`refolded_apo_holo_rmsd`** — the comparison between the two refolds;
+- **`rewards`** with `weight`, `clip` and `normalize_by`, where **"use negative
+  values to minimize"**.
+
+That is a two-state objective applied *during* generation, not after it. The
+reward is `sum(weight * clipped_value / normalize_by)` over named metric
+outputs, and every checkpoint is self-contained.
+
+**This is our ΔiPAE gate, moved from a post-hoc filter into the generator's
+search loop.** Round 1 generated blind and filtered at the end; this steers
+generation by the switch criterion itself.
+
+Useful outputs, from the same reference (`coi` = chain of interest):
+
+| key | meaning | direction |
+|---|---|---|
+| `oracle.ipae_coi` | mean interface PAE | minimize |
+| `oracle.min_ipae_coi` | minimum interface PAE | minimize |
+| `oracle.iptm_coi` | interface pTM | maximize |
+| `oracle.plddt_coi` | refolding pLDDT | maximize |
+| `interchain_interactions.hbond_atom_pair_count_coi` | interface H-bond atom-pair count | maximize, **no oracle needed** |
+
+Two constraints that shape how we use it:
+
+1. **"Pass/fail metrics are not supported as search rewards."** Our DSM
+   5'/3' face assignment stays a filter, not a reward term.
+2. **Search does not infer dependencies** — every oracle and comparison must be
+   named explicitly, and a weighted output that is missing or NaN scores that
+   candidate `-inf`.
+
+So the calmodulin result is most likely a search-time two-state objective rather
+than emergence plus filtering. I have not confirmed this against the paper —
+bioRxiv rate-limited every attempt (HTTP 429, `Retry-After` ~105 s) — so this
+reads the mechanism off the shipped reward machinery, not off the authors'
+description of that campaign.
+
+### What this changes for us
+
+Generate with a reward that already contains the switch:
+
+- maximize holo interface quality (`oracle.ipae_coi` negative weight, or
+  `oracle.iptm_coi` positive);
+- penalize apo interface quality via `oracle_apo`, which is the ΔiPAE contrast;
+- optionally reward `refolded_apo_holo_rmsd` to require the two states differ.
+
+`interchain_interactions` is the cheap one: H-bond and hydrophobic contact
+counts with **no refolding oracle at all**, so it can run without the AF3
+container.
+
+## 13. Why the documented DNA recipe does not transfer, and what replaces it
+
+From `skills/rfd4-proteina-generate/references/tasks/dna-binder.md`:
+
+> "Condition on a DNA duplex (coordinate-conditioned, often with H-bond
+> acceptor / donor conditioning to base edges) and design a protein that binds a
+> target site."
+
+Benchmark inputs are `7n5u`, `7m5w`, `7rte` — three duplexes, confirming the
+target count. Its gotcha: "Base-edge H-bond donor and acceptor selections are
+per-atom and easy to get wrong."
+
+**The recipe is base-edge hydrogen bonding, and that is exactly what a
+G-quadruplex does not offer.** In duplex DNA, specificity comes from reading
+base edges in the major and minor groove. In a G4 those same edges are already
+consumed by Hoogsteen pairing inside each tetrad; what is exposed instead is a
+flat aromatic face. That is why every characterised G4 binder end-stacks
+(`16_G4_MODULE_SURVEY.md` §3), and it is the structural reason the model's DNA
+mode is duplex-shaped.
+
+So the substitution is precise, not vague: **replace base-edge `C_HB` with
+`C_PISTACK` on the tetrad face.** Keep `C_HB` for the loops and flanking
+nucleotides, where base edges genuinely are exposed — and note that reading the
+5' flank and central loop is exactly how nucleolin RBD12 achieves the best
+selectivity in the survey.
+
+Also available: the `interchain_interactions` metric gives protein-DNA H-bond
+and interaction counts with no AF3 container required.
